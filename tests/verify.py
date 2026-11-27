@@ -48,6 +48,9 @@ assert set(categories) == {0x850,0x851,0x853,0x854,0x855}
 assert all(ids and len(ids)==len(set(ids)) for ids in categories.values())
 sites = (data/'NVSE/Plugins/TTWVRFieldLights/supply-cells.txt').read_text().splitlines()
 assert 'Fallout3.esm|016DA7' in sites and 'FalloutNV.esm|1532F6' in sites
+assert {'Fallout3.esm|017F40','Fallout3.esm|017F3E','Fallout3.esm|017F46'} <= set(sites)
+assert 0x01eff7 in categories[0x851] and 0x037888 not in categories[0x851]  # factory / household metal boxes
+assert len(sites)==len(set(sites))
 assert 0x19 in categories[0x855] and not {0x42c2,0x3b3e}.intersection(categories[0x855])
 assert not set(categories[0x850]).intersection(categories[0x851])
 assert not set(categories[0x853]).intersection(categories[0x854])

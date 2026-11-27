@@ -1,7 +1,7 @@
 """Build TTWVR records against the winning TTW masters; isolate darkness in its own ESP."""
-import argparse, collections, mmap, struct, zlib
+import argparse, collections, math, mmap, struct, zlib
 from pathlib import Path
-from flare_lists import classify
+from flare_lists import classify, protected_cell
 
 ORDER="FalloutNV DeadMoney HonestHearts OldWorldBlues LonesomeRoad GunRunnersArsenal Fallout3 Anchorage ThePitt BrokenSteel PointLookout Zeta CaravanPack ClassicPack MercenaryPack TribalPack TaleOfTwoWastelands YUPTTW".split()
 ORDER=[n+'.esm' for n in ORDER]
@@ -24,20 +24,24 @@ def header(masters,count,next_id):
     f=[(b'HEDR',struct.pack('<fII',1.34,count,next_id)),(b'CNAM',string('TTWVR Field Lights'))]
     for m in masters:f.extend([(b'MAST',string(m)),(b'DATA',bytes(8))])
     return rec(b'TES4',0,f)
-def records(path,tags):
+def records(path,tags,*,locations=False):
     with path.open('rb') as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as b:
         n=struct.unpack_from('<I',b,4)[0]
         masters=[v[:-1].decode('ascii') for k,v in fields(b[24:24+n]) if k==b'MAST']+[path.name]
-        def walk(first,end):
+        def walk(first,end,world=0,cell=0):
             i=first
             while i<end:
                 k,n,fl,ident=struct.unpack_from('<4sIII',b,i)
                 if k==b'GRUP':
-                    if ident or b[i+8:i+12] in tags:yield from walk(i+24,i+n)
+                    if ident or b[i+8:i+12] in tags or (locations and b[i+8:i+12] in (b'CELL',b'WRLD')):
+                        next_world=fl if ident==1 else world
+                        next_cell=fl if ident in (6,8,9,10) else cell
+                        yield from walk(i+24,i+n,next_world,next_cell)
                     i+=n;continue
                 if k in tags:
                     d=b[i+24:i+24+n];d=zlib.decompress(d[4:]) if fl&0x40000 else d
-                    yield k,ident,fl&~0x40000,list(fields(d)),masters
+                    row=(k,ident,fl&~0x40000,list(fields(d)),masters)
+                    yield (*row,world,cell) if locations else row
                 i+=24+n
         yield from walk(0,len(b))
 def canon(i,ms):
@@ -86,16 +90,60 @@ def build(base,out):
 
 def remap(chunk,at,masters):
     return chunk[:at]+u32(canon(struct.unpack_from('<I',chunk,at)[0],masters))+chunk[at+4:]
+def placed_supply_cells(base, containers, protected):
+    # A location name does not tell us whether it contains maintenance supplies.
+    # Follow winning REFR records so moved, replaced and deleted boxes are handled.
+    placed={}
+    grid={}
+    load_order={name.lower():index << 24 for index,name in enumerate(ORDER)}
+    for filename in ORDER:
+        indices=None
+        for tag,raw,flags,entries,masters,world,cell in records(base/filename,{b'CELL',b'REFR'},locations=True):
+            if indices is None:indices=[load_order[name.lower()] for name in masters]
+            ident=indices[raw >> 24] | (raw & 0xffffff)
+            if tag==b'CELL':
+                if world:
+                    coord=dict(entries).get(b'XCLC')
+                    if coord is not None:
+                        world_id=indices[world >> 24] | (world & 0xffffff)
+                        x,y=struct.unpack_from('<ii',coord)
+                        grid[world_id,x,y]=ident
+                continue
+            data=dict(entries)
+            base_id=int.from_bytes(data.get(b'NAME',b''),'little')
+            base_index=base_id >> 24
+            # Some stock references have an unresolved base from a missing master.
+            base_form=indices[base_index] | (base_id & 0xffffff) if base_index<len(indices) else 0
+            if flags & 0x20 or not cell or base_form not in containers:
+                placed.pop(ident,None)
+                continue
+            cell_id=indices[cell >> 24] | (cell & 0xffffff)
+            placement=cell_id
+            # A persistent exterior reference can be stored under the world's
+            # persistent cell. Resolve its actual grid square from its position.
+            if world and flags & 0x400 and len(data.get(b'DATA',b''))>=8:
+                x,y=struct.unpack_from('<ff',data[b'DATA'])
+                world_id=indices[world >> 24] | (world & 0xffffff)
+                placement=(world_id,math.floor(x/4096),math.floor(y/4096))
+            placed[ident]=placement
+    cells={grid.get(p) if isinstance(p,tuple) else p for p in placed.values()}
+    return cells - protected - {None}
+
 def files(base,out):
     out.mkdir(parents=True,exist_ok=True); groups=build(base,out)
     classifications = {}
+    protected=set()
     vendors={}; cells={}; wanted={'JuryStStation02','SLGoodspringsCaveINT'}
     for name in ORDER:
         for tag,raw,flags,fields_,masters in records(base/name,{b'WRLD',b'CELL',b'CONT',b'RACE',b'FACT'}):
             ed=dict(fields_).get(b'EDID',b'').rstrip(b'\0').decode('ascii','replace')
             f = dict(fields_)
             label = f.get(b'FULL',b'').rstrip(b'\0').decode('cp1252','replace')
-            classifications[canon(raw,masters)] = classify(tag,ed,label,f) if not flags & 0x20 else None
+            ident=canon(raw,masters)
+            classifications[ident] = classify(tag,ed,label,f) if not flags & 0x20 else None
+            if tag==b'CELL':
+                if flags & 0x20 or protected_cell(ed):protected.add(ident)
+                else:protected.discard(ident)
             if ed in wanted or ed in ('VendorContainerChet','VendorContainerMoiraBrown'):
                 (cells if tag==b'CELL' else vendors)[ed]=(canon(raw,masters),flags,fields_,masters)
     assert len(cells)==2 and len(vendors)==2
@@ -116,6 +164,8 @@ def files(base,out):
         members = sorted(ref for ref, category in classifications.items() if category == i)
         assert members, label
         if i == 0x852:
+            containers={key for key,value in classifications.items() if value in (0x850,0x851)}
+            members=sorted(set(members) | placed_supply_cells(base,containers,protected))
             sites = out/'NVSE/Plugins/TTWVRFieldLights/supply-cells.txt'
             sites.parent.mkdir(parents=True,exist_ok=True)
             sites.write_text(''.join(f'{ORDER[ref>>24]}|{ref&0xffffff:06X}\n' for ref in members))

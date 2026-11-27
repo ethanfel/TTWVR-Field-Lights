@@ -12,7 +12,7 @@ Throwable R-3 road flares for Tale of Two Realities 1.1.8 with ray tracing. Stri
 
 ## Use a flare
 
-- Buy capped flares from Moira or Chet, craft three at a workbench, or look in the Jury St. Station maintenance toolbox. Some service-area toolboxes, emergency cabinets and human NPCs also carry them.
+- Buy capped flares from Moira or Chet, craft three at a workbench, or look in the Jury St. Station maintenance toolbox. Look in toolboxes, tool cabinets and industrial metal boxes, including the Red Racer factory. Each has a 10% chance to hold a flare. Emergency boxes have a 30% chance. Some human NPCs also carry flares.
 - Assign **R-3 Flares** to a TTWVR hotkey with a body holster. Draw with either grip. Grip the cap with your other hand and pull it off to ignite the flare.
 - Release your grip to drop or throw it. Grip the burning tube to pick it up again, or point, hold grip and flick to pull it back with TTWVR’s gravity glove. Ignition consumes one flare. Picking it up again continues its burn timer.
 
