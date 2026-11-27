@@ -20,7 +20,9 @@ Throwable R-3 road flares for Tale of Two Realities 1.1.8 with ray tracing. Stri
 
 In `NVSE/Plugins/TTWVRFieldLights.ini`, `FlareMinutes=3` sets the burn time. `NpcMaxLight=35` sets how dark it must be for a human carrying a flare to use it in combat. Under `[Testing]`, `GiveKit=1` grants five capped flares once per save and `Diagnostics=1` writes `TTWVRFieldLights.log` in the game directory.
 
-The experimental CD-4 torch is disabled in r12. Existing torches and batteries can remain in older saves. The upgrade switches off previously lit torches and retires their holster shortcut.
+## Experimental flashlight
+
+On this branch, set `PipBoyTorch=1` and `GiveKit=1` under `[Testing]` to receive the CD-4 in a test profile. Its lens uses the stock Pip-Boy light’s color, brightness and range. The game submits a point light even when the CD-4 requests a 35° cone. The published r12 download contains the flares. [RT comparison](https://github.com/ethanfel/TTWVR-Field-Lights/blob/test/pipboy-torch/tests/pipboy-light.tsv)
 
 ## Build from source
 

@@ -76,7 +76,21 @@ def build(base,out):
         params=bytearray.fromhex('070a000000100000fa000000640032001400050000000000800000000000000000000000')
         struct.pack_into('<I',params,4,flags)
         add(b'SOUN',0x840+i,'FL'+title,[(b'OBND',bounds),(b'FNAM',string('fx\\FieldLights\\'+file+'.wav')),(b'SNDD',bytes(params))])
-    for i,ed,r,rgb,fade in [(0,'Beam',240,(255,237,204),3.8),(1,'Road',540,(255,97,37),3.5),(2,'Low',240,(255,202,137),1.65),(3,'Spill',240,(255,221,171),.95)]:
+    # Request a cone on an independent copy of the winning Pip-Boy light.
+    # The engine may submit it as a point even with the spot flags set.
+    pip_light=None
+    for filename in ORDER:
+        for _, ident, _, entries, masters in records(base/filename,{b'LIGH'}):
+            if canon(ident,masters)==0x2923e:
+                pip_light=dict(entries)
+    if not pip_light or len(pip_light[b'DATA'])!=32:
+        raise ValueError("Missing PipboyLight640 light data")
+    cone=bytearray(pip_light[b'DATA'])
+    flags=struct.unpack_from('<I',cone,12)[0]
+    struct.pack_into('<I',cone,12,flags|0x601)  # dynamic, spotlight, spot shadows
+    struct.pack_into('<f',cone,20,35.)  # native FOV in degrees
+    add(b'LIGH',0x820,'FLBeam',[(b'OBND',bounds),(b'DATA',bytes(cone)),(b'FNAM',pip_light[b'FNAM'])])
+    for i,ed,r,rgb,fade in [(1,'Road',540,(255,97,37),3.5),(2,'Low',240,(255,202,137),1.65),(3,'Spill',240,(255,221,171),.95)]:
         add(b'LIGH',0x820+i,'FL'+ed,[(b'OBND',bounds),(b'DATA',struct.pack('<iI4BIffIf',-1,r,*rgb,0,1,1.,90.,0,0.)),(b'FNAM',struct.pack('<f',fade))]+([(b'SNAM',u32(own+0x841))] if i==1 else []))
     parts=[(b'FULL',string('R-3 Road Flares')),(b'DATA',struct.pack('<4I',39,0,0x13b2c1,0x13e11b))]
     for key in (0x31944,0x22105):parts.extend([(b'RCIL',u32(key)),(b'RCQY',u32(1))])

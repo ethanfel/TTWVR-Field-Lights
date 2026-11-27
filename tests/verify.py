@@ -29,6 +29,9 @@ for tag,id,flags,subs,ms in records:
         assert script[1]==0x12000857 and dict(script[3])[b'SCDA']==bytes.fromhex('1d00000010000800020004000000000011000000')
     elif tag==b'LIGH':
         assert len(entries[b'DATA'])==32 and struct.unpack_from('<I',entries[b'DATA'],4)[0]>=95
+    if tag==b'LIGH' and (id&0xffffff)==0x820:
+        assert struct.unpack_from('<I',entries[b'DATA'],12)[0] & 0x601 == 0x601
+        assert struct.unpack_from('<f',entries[b'DATA'],20)[0] == 35.
     if tag==b'CONT':
         supply=[struct.unpack('<Ii',v) for k,v in subs if k==b'CNTO' and v[3]==18]
         assert supply==[(0x12000801,5)]
@@ -86,7 +89,7 @@ for side in 'LR':
             assert not any(isinstance(b,N.NiTransformController) for b in nif.blocks)
         else:
             assert nodes[b'FLLens'].flags&1
-            assert any(n.name==b'Beam air' for n in nodes[b'FLLens'].children)
+            assert not any(n.name==b'Beam air' for n in nodes[b'FLLens'].children)
     cap=N.Data()
     with (data/'meshes/FieldLights'/f'Hand{side}Cap.nif').open('rb') as f:cap.read(f)
     assert [n.name for n in cap.roots[0].children[0].children]==[b'FLCap']

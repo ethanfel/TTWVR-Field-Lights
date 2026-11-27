@@ -7,9 +7,12 @@ lab=project.parent/'local/lockpick-lab'
 instance=lab/'instance'
 profile=instance/'profiles/TTW - VR'
 optics=os.environ.get('FIELD_LIGHTS_BEAM_ONLY')=='optics'
-spot=optics or os.environ.get('FIELD_LIGHTS_BEAM_ONLY')=='spot'
-spot_tags=('optdark','optpair','optbare','optface','optaway','optback') if optics else ('sptfront','sptaway')
-door=os.environ.get('FIELD_LIGHTS_BEAM_ONLY') in ('door','spot','optics')
+pip_cone=os.environ.get('FIELD_LIGHTS_BEAM_ONLY')=='pipcone'
+spot=pip_cone or optics or os.environ.get('FIELD_LIGHTS_BEAM_ONLY')=='spot'
+spot_tags=('sptfront','sptaway')
+if optics:spot_tags=('optdark','optpair','optbare','optface','optaway','optback')
+if pip_cone:spot_tags=('pipdark','pipstock','pipface','pipaway','pipback')
+door=os.environ.get('FIELD_LIGHTS_BEAM_ONLY') in ('door','spot','optics','pipcone')
 tag='Field Lights Runtime Acceptance'
 automation=instance/'mods/Lockpick Test Automation/NVSE/user_defined_functions/TTWVRNRTest/Command.txt'
 control=instance/'overwrite/config/TTWVRNR_test.ini'
@@ -47,7 +50,7 @@ def launch():
     host[timeout+1:timeout+5]=(120000).to_bytes(4,'little')
     (plugins/'TTWVR.dll').write_bytes(host)
     shutil.copyfile(project/'build/field-lights-smoke.dll',plugins/'TTWVRFieldLights.dll')
-    (plugins/'TTWVRFieldLights.ini').write_text('[Testing]\nGiveKit=1\nDiagnostics=1\nBeamOnly='+str(int(bool(os.environ.get('FIELD_LIGHTS_BEAM_ONLY'))))+'\nDoor='+str(int(door))+'\nSpotProbe='+str(2 if optics else int(spot))+'\n')
+    (plugins/'TTWVRFieldLights.ini').write_text('[Testing]\nGiveKit=1\nDiagnostics=1\nBeamOnly='+str(int(bool(os.environ.get('FIELD_LIGHTS_BEAM_ONLY'))))+'\nDoor='+str(int(door))+'\nSpotProbe='+str(3 if pip_cone else 2 if optics else int(spot))+'\n')
     vr=plugins/'TTWVR/TTWVR.ini'
     vr.write_text(re.sub(r'(?m)^Resolution=.*$', 'Resolution=75%',vr.read_text().replace('Ray Tracing=Off','Ray Tracing=On')))
     assert 'Ray Tracing=On' in vr.read_text()
@@ -58,7 +61,7 @@ def launch():
     for p in [profile/'plugins.txt',profile/'loadorder.txt']:
         lines=[s for s in p.read_text().splitlines() if s not in ('TTWVRLockStage.esp','TTWVRLockKit.esp')]
         p.write_bytes(('\r\n'.join(lines+['TTWVRFieldLights.esp','TTWVRFieldLightsInteriors.esp'])+'\r\n').encode())
-    name='Save 56   Ethan Fel  My Megaton House  10 32 50' if os.environ.get('FIELD_LIGHTS_BEAM_ONLY') not in (None,'exterior','door','spot','optics') else 'Save 16   Ethan Fel  Megaton  03 25 19'
+    name='Save 56   Ethan Fel  My Megaton House  10 32 50' if os.environ.get('FIELD_LIGHTS_BEAM_ONLY') not in (None,'exterior','door','spot','optics','pipcone') else 'Save 16   Ethan Fel  Megaton  03 25 19'
     automation.write_text(f'begin Function {{}}\n Console "load %q{name}%q"\nend\n')
     action(100)
     subprocess.run([sys.executable, str(lab/'launch.py'),'--allow-other-manager'],check=True)
@@ -152,7 +155,21 @@ try:
             rows=[s.split(chr(9)) for s in (evidence/f'NVVR-rtlamps-{tag}lamp.txt').read_text().splitlines()]
             submitted={r[8]:r for r in rows if r[0]=='L'}
             points={r[4]:r for r in rows if r[0]=='P'}
-            if tag=='optpair':
+            if pip_cone:
+                expected='PipboyLight640 PtLight' if tag=='pipstock' else 'FLBeam PtLight'
+                matched=[r for r in rows if r[0]=='P' and r[4]==expected and r[1] in submitted]
+                if tag=='pipdark':
+                    assert not matched, 'CD-4 already illuminated the dark control'
+                else:
+                    assert len(matched)==1, (tag,expected,matched)
+                    lamp=submitted[matched[0][1]]
+                    if tag=='pipstock':
+                        stock_position=tuple(map(float,lamp[2].split()))
+                    else:
+                        requested_position=tuple(map(float,lamp[2].split()))
+                        assert max(abs(v-w) for v,w in zip(requested_position,stock_position))<1., (tag,lamp[2],stock_position)
+                    print(tag,lamp)
+            elif tag=='optpair':
                 control=points['FLControlPoint']
                 actual_spot=points['FLExplicitSpot']
                 assert 'NiSpotLight' in actual_spot[3], 'Spotlight fixture did not load'
@@ -167,14 +184,10 @@ try:
         dump=(evidence/'NVVR-rtlamps-flbeam.txt').read_text().splitlines()
         rows=[line.split(chr(9)) for line in dump]
         submitted={row[8] for row in rows if row[0]=='L'}
-        sources=[row for row in rows if row[0]=='P' and row[4] in ('FLBeam PtLight','FLSpill PtLight')]
-        assert any(row[4]=='FLBeam PtLight' and row[1] in submitted for row in sources), 'RT helper did not receive the torch core'
-        assert sum(row[1] in submitted for row in sources) in (2,3), 'Expected a footprint and lens spill'
-        assert any(row[4]=='FLSpill PtLight' and row[1] in submitted for row in sources)
-        torch=next(row for row in sources if row[4]=='FLBeam PtLight' and row[1] in submitted and float(row[8])>0)
-        output=float(torch[8])
-        assert 0 < output < 3.8, 'Expected distance falloff on the submitted RT light'
-        print(f'RT lamp list: footprint and lens spill submitted, core fade {output:.3f}')
+        sources=[row for row in rows if row[0]=='P' and row[1] in submitted]
+        assert sum(row[4]=='FLBeam PtLight' for row in sources)==1, 'Expected one CD-4 lens light'
+        assert not any(row[4] in ('FLLow PtLight','FLSpill PtLight') for row in sources)
+        print('DXR received one CD-4 lens light.')
         if door:
             rows=[x.split(chr(9)) for x in (evidence/'NVVR-rtlamps-flfuselight.txt').read_text().splitlines()]
             points={r[1] for r in rows if r[0]=='P' and r[4]=='FLRoad PtLight'}

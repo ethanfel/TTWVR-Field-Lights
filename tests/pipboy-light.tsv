@@ -1,0 +1,9 @@
+scene	phase	light	engine_type	rt_type	position	rgb	radius	source_size
+Megaton	off	FLBeam PtLight	absent	absent	-	-	-	-
+Megaton	stock	PipboyLight640 PtLight	.?AVNiPointLight@@	P	-3494.625 -28818.250 13239.875	0.91294 1.15294 0.98353	768.000	8.000
+Megaton	toward	FLBeam PtLight	.?AVNiPointLight@@	P	-3494.625 -28818.250 13239.875	0.91294 1.15294 0.98353	768.000	8.000
+Megaton	away	FLBeam PtLight	.?AVNiPointLight@@	P	-3494.625 -28818.250 13239.875	0.91294 1.15294 0.98353	768.000	8.000
+Megaton	toward again	FLBeam PtLight	.?AVNiPointLight@@	P	-3494.625 -28818.250 13239.875	0.91294 1.15294 0.98353	768.000	8.000
+Jury St. Station	off	worn Pip-Boy	absent	absent	-	-	-	-
+Jury St. Station	wrist	worn Pip-Boy	.?AVNiPointLight@@	P	5209.648 7827.377 6480.805	0.91294 1.15294 0.98353	330.000	4.000
+Jury St. Station	offagain	worn Pip-Boy	absent	absent	-	-	-	-

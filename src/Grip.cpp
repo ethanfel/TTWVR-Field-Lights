@@ -83,11 +83,11 @@ void clear(){for(int h=0;h<2;++h){fire(h,false);cap(h,false);for(int t=0;t<2;++t
 void hide(world::Ptr n,bool hidden){
     if(n) n[0x30]=(n[0x30]&~1u)|unsigned(hidden);
 }
-void visuals(world::Ptr model,bool torch,bool on,float capLift,bool spent,float beamScale){
+void visuals(world::Ptr model,bool torch,bool on,float capLift,bool spent){
     if(torch){
         auto lens=world::named(model,"FLLens");
         hide(lens,!on);
-        if(auto air=world::named(lens,"Beam air"))std::memcpy(air+0x64,&beamScale,sizeof(beamScale));
+        hide(world::named(lens,"Beam air"),true); // Older meshes include a translucent beam card.
     }
     else{
         auto stopper=world::named(model,"FLCap");
@@ -97,14 +97,14 @@ void visuals(world::Ptr model,bool torch,bool on,float capLift,bool spent,float 
         for(unsigned j=0;j<capParts.size();++j)hide(capParts[j],on || spent);
     }
 }
-world::Ptr body(world::Ptr pc,int hand,bool torch,noise::Vec controller,bool on,float capLift,bool spent,float beamScale,world::Ptr previous){
+world::Ptr body(world::Ptr pc,int hand,bool torch,noise::Vec controller,bool on,float capLift,bool spent,world::Ptr previous){
     world::Ptr chosen=nullptr;
     float closest=300.f;
     for(auto rig:{world::root(pc),world::ptr(pc,0x694)}){
         auto handNode=world::named(rig,hand?"Bip01 R Hand":"Bip01 L Hand");
         auto model=world::named(handNode,names[hand][int(torch)]);
         if(!model)continue;
-        visuals(model,torch,on,capLift,spent,beamScale);
+        visuals(model,torch,on,capLift,spent);
         auto pose=world::field<world::Pose>(model,0x68);
         auto distance=(pose.pos-controller).length();
         if(!(pose.scale>.01f && pose.scale<10.f) || distance>=55.f)continue;

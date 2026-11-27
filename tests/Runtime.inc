@@ -94,11 +94,11 @@ void smoke(){
     if(phase==2 && f && t){
         log("smoke emitters torch=%08x flare=%08x remaining=%.3f player=%.2f",t->lightId,f->lightId,f->charge,number(call(measure,0)));
         int spill=0;
-        for(unsigned j=1;j<5;++j)spill+=t->lampId(j)!=0 && world::id(asForm(call(lampRead,torch,j)))==t->lampId(j);
+        for(unsigned j=1;j<5;++j)spill+=emitter(asForm(call(lampRead,torch,j)));
         auto point=nativePoint(world::root(world::lookup(t->lightId)));
         float radius=world::field<float>(point,0xe0);
         log("smoke beam spill=%d core_radius=%.2f",spill,radius);
-        if(spill<1 || spill>2 || !t->lampId(2) || !world::named(world::root(flare),"FLFuseEffect") || !point || radius<=0 || radius>285 || !t->lightId || !f->lightId){log("smoke FAIL phase=emitters");phase=9;return;}
+        if(spill || !world::named(world::root(flare),"FLFuseEffect") || !point || radius<=0 || std::abs(radius-float(world::field<unsigned>(world::lookup(0x2923e),0xa0)))>.1f || !t->lightId || !f->lightId){log("smoke FAIL phase=emitters");phase=9;return;}
         t->charge=14.f;t->wear=90.f;storeState(*t);
         f->charge=1.6f;storeState(*f);
         restore();
@@ -315,6 +315,13 @@ void smoke(){
         log("smoke doorway ref=06003b39 eye=%.1f,%.1f,%.1f center=%.1f,%.1f,%.1f hit=%.2f",doorEye.x,doorEye.y,doorEye.z,center.x,center.y,center.z,hit.distance);
         if(!hit.mesh || hit.distance>145.f){log("smoke FAIL doorway fixture");phase=9;return;}
         doorFace=doorEye+doorAxis*hit.distance;
+        if(GetPrivateProfileIntA("Testing","SpotProbe",0,ini)==3){
+            auto torch=drawItem(0,doorEye);
+            if(!track(torch)){log("smoke FAIL no trial torch");phase=9;return;}
+            ids[0]=world::id(torch);
+            call(park,torch);grip::hide(world::root(torch),true);
+            phase=63;after=now+3000;return;
+        }
         if(GetPrivateProfileIntA("Testing","SpotProbe",0,ini)){
             log("smoke RT_DARK");after=now+6000;phase=GetPrivateProfileIntA("Testing","SpotProbe",0,ini)==2?49:40;return;
         }
@@ -324,6 +331,52 @@ void smoke(){
             ids[k]=world::id(obj);
         }
         log("smoke RT_DARK");after=now+6500;phase=32;return;
+    }
+    // Compare the actual stock light to the CD-4 at a fixed origin, then
+    // rotate only the torch. Each orientation has time for RT history to settle.
+    if(phase>=63 && phase<=73 && t){
+        static unsigned stockLamp;
+        auto origin=doorFace-doorAxis*55.f;
+        switch(phase){
+        case 63: log("smoke pipdark");after=now+7500;break;
+        case 64:{
+            auto obj=asForm(call(light,world::lookup(0x2923e),world::ptr(pc,0x40),nullptr,
+                                 fixed(origin.x),fixed(origin.y),fixed(origin.z)));
+            if(!obj){log("smoke FAIL no stock Pip-Boy lamp");phase=9;return;}
+            stockLamp=world::id(obj);after=now+2500;break;
+        }
+        case 65: log("smoke pipstock");after=now+7500;break;
+        case 66: case 68: case 70:{
+            if(phase==66)call(game::remove,world::lookup(stockLamp));
+            auto axis=doorAxis*(phase==68?-1.f:1.f);
+            auto right=beam::unit(beam::cross(axis,{0,0,1})), up=beam::cross(right,axis);
+            auto& lens=t->lensPose;
+            lens.scale=1;lens.pos=origin;
+            for(int j=0;j<3;++j){
+                lens.rot[j][0]=j==0?right.x:j==1?right.y:right.z;
+                lens.rot[j][1]=j==0?axis.x:j==1?axis.y:axis.z;
+                lens.rot[j][2]=j==0?up.x:j==1?up.y:up.z;
+            }
+            t->havePose=true;
+            if(!t->on)operate(*t,torch,false);
+            positionLight(*t,torch,world::ptr(pc,0x40),now);
+            after=now+2600;break;
+        }
+        case 67: case 69: case 71:{
+            auto ref=world::lookup(t->lightId), node=nativePoint(world::root(ref));
+            auto angles=world::field<Point>(ref,0x24);
+            Point actual{std::sin(angles.z)*std::cos(angles.x),std::cos(angles.z)*std::cos(angles.x),-std::sin(angles.x)};
+            float alignment=beam::dot(actual,doorAxis)*(phase==69?-1.f:1.f);
+            float error=(world::field<world::Pose>(node,0x68).pos-origin).length();
+            log("smoke pip_pose alignment=%.4f origin_error=%.3f",alignment,error);
+            if(!node || alignment<.99f || error>1.f){log("smoke FAIL pivot or aim");phase=9;return;}
+            log("smoke %s",phase==67?"pipface":phase==69?"pipaway":"pipback");
+            after=now+7500;break;
+        }
+        case 72: operate(*t,torch,false);break;
+        case 73: log("smoke PASS Pip-Boy light rotation fixture completed");phase=9;return;
+        }
+        ++phase;return;
     }
     if(phase>=49 && phase<=61){
         static unsigned fixtureId, lampId;
@@ -446,7 +499,7 @@ void smoke(){
     }
     if((phase==33 || phase==35) && t && f){
         bool isFlare=phase==33;
-        auto actual=nativePoint(world::root(world::lookup(isFlare?f->lightId:t->lampId(2))));
+        auto actual=nativePoint(world::root(world::lookup(isFlare?f->lightId:t->lightId)));
         float front=beam::dot(doorFace-world::field<world::Pose>(actual,0x68).pos,doorAxis);
         log("smoke doorway emitter=%s clearance=%.2f",isFlare?"held_flare":"held_torch",front);
         if(!actual || front<3.f || front>100.f || (!isFlare && !t->lightId)){log("smoke FAIL held light behind door");phase=9;return;}
@@ -470,37 +523,6 @@ void smoke(){
         phase=16;return;
     }
     if(phase==16 && t && world::root(torch)){
-        // A centre ray through a mesh seam still illuminates the same part of
-        // the near wall, including when a distant wall is visible through it.
-        std::array<beam::Sample,5> seam{};
-        std::array<Point,5> directions{Point{0,1,0},Point{.075f,1,0},Point{-.075f,1,0},Point{0,1,.075f},Point{0,1,-.075f}};
-        for(int j=0;j<5;++j){
-            auto dir=beam::unit(directions[j]);
-            seam[j]={dir,{(j?470.f:3250.f)/dir.y,{0,-1,0},true}};
-        }
-        auto split=beam::footprint(seam);
-        if(split[0].weight<.63f || split[1].weight<.35f ||
-           std::abs(split[0].offset.x)+std::abs(split[0].offset.z)>1.f ||
-           std::abs(split[0].offset.y-470.f)>1.f){log("smoke FAIL edge focus");phase=9;return;}
-        // Reversing the order of two valid surfaces must not exchange their emitters.
-        std::array<beam::Spot,2> prior{};
-        for(int j=0;j<2;++j){prior[j].seen=now;prior[j].depth=split[j].distance;}
-        std::swap(split[0],split[1]);
-        auto order=beam::match(prior,split,now+20);
-        if(order[0]!=1 || order[1]!=0 || beam::blend(.8f,0,20)<.60f){
-            log("smoke FAIL surface transition");phase=9;return;
-        }
-        // Isolate one rendered mesh so nearby walls cannot intercept the far ray.
-        auto root=world::root(torch);
-        auto center=world::field<world::Pose>(root,0x68).pos;
-        Point axis{1,0,0};
-        auto close=beam::pick(root,center-axis*70.f,axis,nullptr,nullptr);
-        auto distant=beam::pick(root,center-axis*2800.f,axis,nullptr,nullptr);
-        log("smoke beam_range near=%.2fm power=%.3f far=%.2fm power=%.3f",close.distance/70.f,beam::power(close.distance),distant.distance/70.f,beam::power(distant.distance));
-        if(!close.mesh || !distant.mesh || std::abs(distant.distance-close.distance-2730.f)>1.f ||
-           beam::dot(distant.normal,axis)>0 || !(beam::power(close.distance)>beam::power(distant.distance) && beam::power(distant.distance)>0)){
-            log("smoke FAIL beam mesh range");phase=9;return;
-        }
         float yaw=world::field<Point>(pc,0x24).z;
         auto camera=world::ptr(*reinterpret_cast<Ptr*>(0x11dea0c),0xa0);
         auto eye=world::field<world::Pose>(camera,0x68);
@@ -524,13 +546,13 @@ void smoke(){
     if(phase==13 && t){
         unsigned lit=0;
         for(unsigned j=0;j<5;++j){
-            auto obj=world::lookup(t->lampId(j));
+            auto obj=asForm(call(lampRead,torch,j));
             if(!world::loose(obj))continue;
             ++lit;auto pos=world::field<Point>(obj,0x30);
-            log("smoke RT_LAMP sample=%u id=%08x xyz=%.2f,%.2f,%.2f radius=%.2f",j,t->lampId(j),pos.x,pos.y,pos.z,world::field<float>(nativePoint(world::root(obj)),0xe0));
+            log("smoke RT_LAMP sample=%u id=%08x xyz=%.2f,%.2f,%.2f radius=%.2f",j,world::id(obj),pos.x,pos.y,pos.z,world::field<float>(nativePoint(world::root(obj)),0xe0));
         }
         log("smoke RT_BRIGHT lamps=%u",lit);
-        if(lit<2 || lit>3){log("smoke FAIL no target in front of torch");phase=9;return;}
+        if(lit!=1){log("smoke FAIL no target in front of torch");phase=9;return;}
         phase=14;after=now+11000;return;
     }
     if(phase==14 && t){
@@ -543,21 +565,16 @@ void smoke(){
             t->lensPose.rot[j][2]=-level.rot[j][1]*std::sin(angle)+level.rot[j][2]*std::cos(angle);
         }
         if(step){
-            for(unsigned slot=0;slot<=2;++slot){
-                auto lamp=world::lookup(t->lampId(slot));
-                if(!world::loose(lamp))continue;
-                auto native=nativePoint(world::root(lamp));
-                if(!native){log("smoke FAIL visible light missing slot=%u",slot);phase=9;return;}
-                auto actual=world::field<world::Pose>(native,0x68).pos;
-                maxPositionError=std::max(maxPositionError,(actual-t->lastLight[slot]).length());
-            }
+            auto native=nativePoint(world::root(world::lookup(t->lightId)));
+            if(!native){log("smoke FAIL lens light missing");phase=9;return;}
+            auto actual=world::field<world::Pose>(native,0x68).pos;
+            maxPositionError=std::max(maxPositionError,(actual-t->lastLight).length());
         }
-        t->rayAt=0;
         QueryPerformanceCounter(&begin);
         positionLight(*t,torch,world::ptr(pc,0x40),now);
         QueryPerformanceCounter(&end);
         maxMs=std::max(maxMs,float(1000.*(end.QuadPart-begin.QuadPart)/frequency.QuadPart));
-        if(!world::loose(world::lookup(t->lampId(2)))){
+        if(!world::loose(world::lookup(t->lightId))){
             log("smoke FAIL pitch sweep lost lens light step=%d",step);phase=9;return;
         }
         ++step;after=now+90;

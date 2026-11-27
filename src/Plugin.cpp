@@ -24,12 +24,12 @@ struct Message {const char* sender;unsigned type,length;void* data;};
 struct Messaging {unsigned version;bool(__cdecl*listen)(unsigned,const char*,void(__cdecl*)(Message*));};
 constexpr char ini[]=".\\Data\\NVSE\\Plugins\\TTWVRFieldLights.ini";
 constexpr char hostVersion[]="1.1.8";
-constexpr unsigned releaseNumber=12;
-// Keep the older optics fixtures available in the developer smoke build.
+constexpr unsigned releaseNumber=13;
+// The release leaves the CD-4 opt-in while its RT beam is under test.
 #ifdef FIELD_LIGHTS_SMOKE
 constexpr bool inspectionTorch=true;
 #else
-constexpr bool inspectionTorch=false;
+bool inspectionTorch=false;
 #endif
 constexpr unsigned Torch=0x800,Flare=0x801,Battery=0x802,LegacyBurning=0x804,OldPhysicalFlare=0x805,Spent=0x806,PhysicalFlare=0x807;
 unsigned prefix{};
@@ -57,22 +57,16 @@ int limit(const char* key,int def,int max){return std::clamp(static_cast<int>(Ge
 struct Item {
     unsigned ref{},lightId{};
     double charge{},wear{};
-    float capLift{},beamScale=1.f;
+    float capLift{};
     bool on{},frozen{},expired{},landing{};
     unsigned landingUntil{}, npcHolder{}, noiseSource{};
     ULONGLONG releaseTraceAt{}, releasedAt{};
     Point pendingVelocity{};
     bool pendingDrop{};
     grip::FingerFit npcFingers{};
-    unsigned spillIds[4]{};
-    Point lastLight[5]{};
-    Point lastOrigin{},lastAxis{};
-    std::array<beam::EdgeContact,5> contacts{};
-    std::array<beam::Spot,2> spots{};
-    ULONGLONG beamSampled{},edgeChecked{};
-    unsigned nextEdge{};
-
-    ULONGLONG rayAt{}, beamLogAt{}, clearanceAt{}, clearanceLogAt{};
+    Point lastLight{};
+    Point lastAxis{};
+    ULONGLONG beamLogAt{}, clearanceAt{}, clearanceLogAt{};
     Point clearanceEye{},clearanceTip{},clearanceNormal{},clearanceFace{};
     unsigned clearanceCell{};
     bool clearanceHit{};
@@ -82,7 +76,6 @@ struct Item {
     ULONGLONG fireRetry{},worldFireRetry{},ignitionAt{};
     ULONGLONG attachAt{};
     world::Pose heldPose{}, lensPose{};
-    unsigned& lampId(unsigned slot){return slot?spillIds[slot-1]:lightId;}
 };
 std::vector<Item> items;
 struct Hand {
@@ -120,7 +113,7 @@ Item* track(Ptr p,bool recovered=false){
             auto l=asForm(call(lampRead,p,j));
             if(emitter(l)){
                 if(j==0)i.lightId=world::id(l);
-                else{call(game::remove,l);call(lampWrite,p,j,nullptr);} // rebuild transient beam samples on load
+                else{call(game::remove,l);call(lampWrite,p,j,nullptr);} // discard extra emitters stored by an earlier version
             }
         }
     }
@@ -132,16 +125,13 @@ Item* track(Ptr p,bool recovered=false){
     items.push_back(i);
     return &items.back();
 }
-void eraseLamp(Item& i,unsigned slot){
-    auto& id=i.lampId(slot);
-    if(!id)return;
-    if(auto p=world::lookup(id);emitter(p))call(game::remove,p);
-    if(auto p=world::lookup(i.ref))call(lampWrite,p,slot,nullptr);
-    id=0;
-}
 void eraseLight(Item& i){
-    for(unsigned j=0;j<5;++j)eraseLamp(i,j);
-    i.rayAt=0;i.contacts={};i.spots={};i.beamSampled=i.edgeChecked=0;
+    if(i.lightId){
+        if(auto p=world::lookup(i.lightId);emitter(p))call(game::remove,p);
+        if(auto p=world::lookup(i.ref))call(lampWrite,p,0,nullptr);
+        i.lightId=0;
+    }
+    i.lastAxis={};
 }
 void dropPose(Item& i,Ptr p){
     if(!i.havePose || !p)return;
@@ -174,7 +164,7 @@ bool thaw(Item& i,Point v={}){
         bool applied=number(call(release,p,fixed(hv.x),fixed(hv.y),fixed(hv.z)))!=0;
         if(i.pendingDrop && !applied)return false;
         if(debug && i.on && kind(p)==PhysicalFlare)log("flare_release ref=%08x hand=%d requested_mps=%.2f velocity_applied=%d",i.ref,i.hand,v.length(),applied);
-        grip::visuals(world::root(p),kind(p)==Torch,i.on,i.capLift,i.expired,i.beamScale);
+        grip::visuals(world::root(p),kind(p)==Torch,i.on,i.capLift,i.expired);
     }
     detach(i,p);
     i.frozen=false;storeState(i);
@@ -185,7 +175,7 @@ void followHand(Item& i,Ptr p,Ptr pc,int hand,const input::Hand& raw,ULONGLONG n
     if(!i.attached && now>=i.attachAt){
         grip::attach(hand,i.torchGrip,true);i.attachAt=now+600;
     }
-    auto model=grip::body(pc,hand,i.torchGrip,raw.pos,i.on,i.capLift,i.expired,i.beamScale,i.gripModel);
+    auto model=grip::body(pc,hand,i.torchGrip,raw.pos,i.on,i.capLift,i.expired,i.gripModel);
     if(auto lens=world::named(model,"LampOrigin")){
         if(!i.attached)log("hand_attachment hand=%d ref=%08x kind=%03x",hand,i.ref,kind(p));
         i.gripModel=model;
@@ -294,8 +284,8 @@ void operate(Item& i,Ptr p,bool service,Ptr actor=nullptr){
         i.noiseSource=world::id(actor ? actor : world::player());
         world::reportAt(actor ? actor : world::player(),p,world::field<Point>(p,0x30),18);
     }
-    grip::visuals(world::root(p),kind(p)==Torch,i.on,i.capLift,i.expired,i.beamScale);
-    storeState(i);i.rayAt=0;lightAt=0;
+    grip::visuals(world::root(p),kind(p)==Torch,i.on,i.capLift,i.expired);
+    storeState(i);lightAt=0;
     log("operate ref=%08x lit=%u charge=%.1f wear=%.1f",i.ref,i.on,i.charge,i.wear);
 }
 void releaseHand(int which,Item& item,Ptr p,int nearSlot,ULONGLONG now){
@@ -477,6 +467,7 @@ Ptr nativePoint(Ptr root){
     }
     return nullptr;
 }
+#ifdef FIELD_LIGHTS_SMOKE
 void setPoint(Ptr node,float radius,float fade){
     if(!node)return;
     // Per-instance settings. A disabled/re-enabled LIGH can submit its base
@@ -485,25 +476,26 @@ void setPoint(Ptr node,float radius,float fade){
     std::memcpy(node+0xe0,&radius,sizeof(radius));
     std::memcpy(node+0xe4,&radius,sizeof(radius));
 }
-void placeLamp(Item& i,Ptr p,Ptr cell,unsigned slot,unsigned type,Point point,float radius,float intensity=1.f){
-    unsigned& id=i.lampId(slot);
+#endif
+void placeLamp(Item& i,Ptr p,Ptr cell,unsigned type,Point point){
+    unsigned& id=i.lightId;
     auto lamp=world::lookup(id);
-    // A hit can land in an adjacent exterior cell. Ownership follows the source.
-    if(id && (!emitter(lamp)||kind(lamp)!=type)){eraseLamp(i,slot);lamp=nullptr;}
+    // Keep the lens or fuse in the exterior cell containing its actual position.
+    if(id && (!emitter(lamp)||kind(lamp)!=type)){eraseLight(i);lamp=nullptr;}
     Ptr parent=world::cellAt(cell,point);
     bool relocate=lamp && world::ptr(lamp,0x40)!=parent;
     bool hidden=lamp && !world::loose(lamp);
-    if(!lamp || hidden || relocate || (point-i.lastLight[slot]).length()>.35f){
+    if(!lamp || hidden || relocate || (point-i.lastLight).length()>.35f){
         auto result=asForm(call(light,form(type),parent,lamp,fixed(point.x),fixed(point.y),fixed(point.z)));
         if(!result)return;
         if(hidden)call(showEmitter,result);
+        if(!lamp || hidden || relocate)i.lastAxis={};
         if(!lamp){
-            call(lampWrite,p,slot,result);
-            if(debug)log("light_created item=%08x light=%08x form=%03x sample=%u",i.ref,world::id(result),type,slot);
+            call(lampWrite,p,0,result);
+            if(debug)log("light_created item=%08x light=%08x form=%03x",i.ref,world::id(result),type);
         }
-        id=world::id(result);i.lastLight[slot]=point;lamp=result;
+        id=world::id(result);i.lastLight=point;
     }
-    if(radius>0)setPoint(nativePoint(world::root(lamp)),radius,(type==0x822?1.65f:3.8f)*intensity);
 }
 bool worldEye(Ptr pc,Point& eye){
     auto feet=world::field<Point>(pc,0x30);
@@ -573,7 +565,7 @@ void positionLight(Item& i,Ptr p,Ptr cell,ULONGLONG now){
         Point flame=pose.pos+forward*((carried?6.4f:3.3f)*pose.scale);
         if(!carried)flame.z=std::max(flame.z,pose.pos.z+2.4f);
         if(carried)flame=heldLightPosition(i,world::root(p),cell,flame,now);
-        placeLamp(i,p,cell,0,0x821,flame,0);
+        placeLamp(i,p,cell,0x821,flame);
         if(debug && carried && now>=i.beamLogAt){
             auto lamp=world::lookup(i.lightId);
             auto node=nativePoint(world::root(lamp));
@@ -591,86 +583,16 @@ void positionLight(Item& i,Ptr p,Ptr cell,ULONGLONG now){
         }
         return;
     }
-    if(now<i.rayAt)return;
-    bool moved=(pose.pos-i.lastOrigin).length()>.12f || (forward-i.lastAxis).length()>.001f;
-    i.lastAxis=forward;i.lastOrigin=pose.pos;i.rayAt=now+(moved?20:65);
-    if(carried)pose.pos=heldLightPosition(i,world::root(p),cell,pose.pos,now);
-    auto start=pose.pos-forward*5.f;
-    auto scene=world::ptr(*reinterpret_cast<Ptr*>(0x11dea10),0x0c);
-    auto pc=world::player(),source=world::root(p);
-    Point across{pose.rot[0][0],pose.rot[1][0],pose.rot[2][0]};
-    Point up=beam::unit(beam::cross(across,forward));
-    std::array<beam::Sample,5> rays{};
-    std::array<Point,5> offsets{Point{},across*.075f,across*(-.075f),up*.075f,up*(-.075f)};
-    // Always measure the rendered centre. Reusing an expiring edge plane for
-    // the centre made the same stationary wall alternate with geometry behind it.
-    auto center=beam::pick(scene,start,forward,pc,source);
-    auto tes=*reinterpret_cast<Ptr*>(0x11dea10);
-    auto lod=world::ptr(tes,0x10);
-    if(lod && lod!=scene && !world::ptr(tes,0x34) && center.distance>210.f){
-        auto distant=beam::pick(lod,start,forward,pc,source);
-        if(distant.distance<center.distance)center=distant;
-    }
-    int refresh=-1;
-    if(now>=i.edgeChecked){refresh=1+i.nextEdge++%4;i.edgeChecked=now+75;}
-    for(int j=0;j<5;++j){
-        auto axis=beam::unit(forward+offsets[j]),end=start+axis*beam::range;
-        auto hit=j?beam::pick(center.shape,start,axis,pc,source):center;
-        if(j==refresh){
-            auto edge=beam::pick(scene,start,axis,pc,source);
-            i.contacts[j].remember(start,axis,edge,now);
-            if(edge.distance<hit.distance)hit=edge;
-        }else if(j){
-            auto edge=i.contacts[j].project(start,axis,now);
-            if(edge.distance<hit.distance)hit=edge;
-        }
-        // Havok also sees invisible collision barriers. Use it for surfaces
-        // whose rendered polygons were unavailable, never in front of a known face.
-        if(!hit.mesh){
-            auto rem=number(call(ray,fixed(start.x),fixed(start.y),fixed(start.z),fixed(end.x),fixed(end.y),fixed(end.z)));
-            float solid=beam::range-float(rem);
-            if(rem>.25 && solid>.05f && solid<beam::range)hit={solid,axis*(-1.f),false};
-        }
-        rays[j]={axis,hit};
-    }
-    auto patches=beam::footprint(rays);
-    float distance=std::max(0.f,rays[0].hit.distance-5.f);
-    i.beamScale=std::clamp(distance/155.f,.001f,1.f);
-    bool low=i.charge<=chargeSeconds*.1f;
-    // Warm lens spill lights nearby surfaces even if every ray looks out through a gap.
-    auto spill=pose.pos+forward*std::clamp(distance*.25f,0.f,7.f);
-    placeLamp(i,p,cell,2,0x823,spill,240.f,low?.10f:.20f);
-    auto slots=beam::match(i.spots,patches,now);
-    float elapsed=i.beamSampled?std::min<float>(now-i.beamSampled,250.f):250.f;
-    i.beamSampled=now;
-    for(unsigned j=0;j<patches.size();++j){
-        const auto& patch=patches[j];
-        auto slot=slots[j];
-        auto& spot=i.spots[slot];
-        if(patch.weight>0){
-            float depth=std::max(0.f,patch.distance-5.f);
-            spot.radius=std::clamp(7.f+depth*.18f,10.f,465.f);
-            float setback=std::min(patch.distance*.40f,spot.radius*.40f);
-            spot.position=start+patch.offset+(patch.normal*.45f-patch.dir*.55f)*setback;
-            float energy=beam::power(depth)*patch.weight;
-            spot.energy=spot.seen?beam::blend(spot.energy,energy,elapsed):energy;
-            spot.seen=now;spot.depth=patch.distance;
-        }else{
-            if(!spot.seen || now-spot.seen>350){
-                auto lamp=world::lookup(i.lampId(slot));
-                if(emitter(lamp))setPoint(nativePoint(world::root(lamp)),.1f,0.f);
-                spot={};continue;
-            }
-            if(now-spot.seen>55)spot.energy=beam::blend(spot.energy,0,elapsed);
-        }
-        placeLamp(i,p,cell,slot,low?0x822:0x820,spot.position,spot.radius,spot.energy);
-    }
-    if(debug && now>=i.beamLogAt){
-        auto shape=rays[0].hit.shape;
-        auto name=world::field<const char*>(shape,8);
-        log("beam_footprint ref=%08x center_m=%.2f primary_m=%.2f weight=%.2f second_m=%.2f weight=%.2f lens_spill=%08x mesh=%d core_slot=%d surface=%.64s",i.ref,distance/70.f,patches[0].distance/70.f,patches[0].weight,patches[1].distance/70.f,patches[1].weight,i.lampId(2),rays[0].hit.mesh,slots[0],name?name:"-");
-        i.beamLogAt=now+1000;
-    }
+    // Use the native Pip-Boy light parameters for one lamp at the CD-4 lens.
+    // Both the carried and loose mesh point along local +Y.
+    auto origin=carried?heldLightPosition(i,world::root(p),cell,pose.pos,now):pose.pos;
+    placeLamp(i,p,cell,0x820,origin);
+    auto lamp=world::lookup(i.lightId);
+    if(!world::loose(lamp) || !world::root(lamp) || (forward-i.lastAxis).length()<.001f)return;
+    constexpr float deg=57.2957795f;
+    if(number(call(aimLamp,lamp,fixed(-deg*std::asin(std::clamp(forward.z,-1.f,1.f))),
+                   fixed(deg*std::atan2(forward.x,forward.y))))!=0)
+        i.lastAxis=forward;
 }
 // A carried NPC flare uses the same persistent world item as a player's lit flare.
 Action npcTake{"npcTake",R"(ref who
@@ -814,7 +736,7 @@ void tick(){
             else if(save)storeState(i);
         }
         if(frame || held){
-            if(auto root=world::root(p);root && (held || i.on || i.expired))grip::visuals(root,kind(p)==Torch,i.on,i.capLift,i.expired,i.beamScale);
+            if(auto root=world::root(p);root && (held || i.on || i.expired))grip::visuals(root,kind(p)==Torch,i.on,i.capLift,i.expired);
             if(kind(p)==PhysicalFlare && world::root(p)){
                 bool rendered=world::named(world::root(p),"FLFuseEffect")!=nullptr;
                 bool wanted=i.on && !i.havePose;
@@ -885,6 +807,9 @@ void __cdecl onMessage(Message* m){
         prefix=unsigned(mod)<<24;
         for(unsigned id:{Torch,Flare,Battery,PhysicalFlare,Spent,0x808u,0x809u,0x820u,0x821u,0x822u,0x823u,0x840u})
             if(!form(id)){log("inactive missing form=%03x",id);return;}
+#ifndef FIELD_LIGHTS_SMOKE
+        inspectionTorch=GetPrivateProfileIntA("Testing","PipBoyTorch",0,ini)!=0;
+#endif
         chargeSeconds=60.f*limit("BatteryMinutes",90,10080);wearSeconds=3600.f*limit("WearHours",8,500);burnSeconds=60.f*limit("FlareMinutes",3,1440);
         debug=GetPrivateProfileIntA("Testing","Diagnostics",0,ini)!=0;freeKit=GetPrivateProfileIntA("Testing","GiveKit",0,ini)!=0;
         auto locate=api->compile("begin Function {}\n SetFunctionValue (GetFormFromMod \"Fallout3.esm\" \"09FB96\")\nend");

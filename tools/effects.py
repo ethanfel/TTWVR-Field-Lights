@@ -66,7 +66,6 @@ def textures(dds):
     radial=side**2+(along*2-1)**2
     write('FlareGlare',1,.31+.67*np.exp(-20*radial),.08+.88*np.exp(-33*radial),
           np.maximum(0,np.exp(-5*radial)-np.exp(-5))*.68)
-    write('TorchAir',1,.96,.85,(1-along)**2.5*np.exp(-4.5*side**2)*.037)
     turb=.08*np.sin(17*along+3*side)+.06*np.cos(14*side-6*along)
     write('FlareSmoke',.39,.35,.31,np.clip(blob*(.21+turb),0,.33))
 
@@ -111,23 +110,6 @@ def flare(N):
         animation(N,smoke,1.55,[(0,(0,1.1,0)),(.55,(.4,4.6,.25)),(1,(1.3,7.8,.7))],
                   [(0,.03),(.28,.8),(.63,1.15),(1,.02)],j*.775)
     return fx
-
-def torch_air(N):
-    # Tapered, depth-tested air scattering. Broad edges and the far end go
-    # transparent. Opaque scene geometry occludes it independently in each eye.
-    root=group(N,'Beam air')
-    root.translation.y=6.7
-    for j in range(4):
-        angle=j*pi/4
-        sheet=card(N,'TorchAir',1.,1.,angle)
-        data=sheet.data
-        for i,vertex in enumerate(data.vertices):
-            depth=155. if i>=2 else 0.
-            width=(1.1+.16*depth)*(-1 if i in (0,3) else 1)
-            vertex.x=width*cos(angle);vertex.y=depth;vertex.z=width*sin(angle)
-        data.update_center_radius()
-        root.add_child(sheet)
-    return root
 
 def hands(N,data,meshes,variant):
     # Calibrated cylinder grip in the animated Bip01 Hand frame. Model +Y runs

@@ -100,7 +100,7 @@ for kind,variant in [('Torch','Torch'),('Flare','Flare'),('Flare','Burning'),('F
         mat.emissive_color.r,mat.emissive_color.g,mat.emissive_color.b=1,.91,.70
         mat.emit_multi=4.5
         next(prop for prop in lit.properties if isinstance(prop,N.BSShaderPPLightingProperty)).shader_flags.sf_own_emit=1
-        glow.add_child(lit);glow.add_child(effects.torch_air(N));donor.add_child(glow)
+        glow.add_child(lit);donor.add_child(glow)
     marker=N.NiNode();marker.name=b'LampOrigin';marker.flags=14;marker.translation.y=6.7 if kind=='Torch' else 7.16;donor.add_child(marker)
     body=donor.collision_object.body;shape=N.bhkBoxShape();shape.radius=.025
     shape.material.material=5 if kind=='Torch' else 9

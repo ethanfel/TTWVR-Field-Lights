@@ -15,11 +15,14 @@ int includeTorch
 begin Function {torch flare cellItem includeTorch}
  if eval !(player.AuxVarGetFlt "_FieldLightsTestKit1")
   player.AddItem flare 5 1
-  if includeTorch
+  player.AuxVarSetFlt "_FieldLightsTestKit1" 1
+ endif
+ if eval includeTorch && !(player.AuxVarGetFlt "_FieldLightsTorchTrial1")
+  if eval !(player.GetItemCount torch)
    player.AddItem torch 1 1
    player.AddItem cellItem 2 1
   endif
-  player.AuxVarSetFlt "_FieldLightsTestKit1" 1
+  player.AuxVarSetFlt "_FieldLightsTorchTrial1" 1
  endif
 end)");
 ACTION(seed,R"(ref box
@@ -160,6 +163,13 @@ begin Function {base parent lamp x y z}
  endif
  SetFunctionValue lamp
 end)");
+ACTION(aimLamp,R"(ref lamp
+int pitch
+int yaw
+begin Function {lamp pitch yaw}
+ lamp.SetAngleEx (pitch / 16.0) 0 (yaw / 16.0)
+ SetFunctionValue 1
+end)");
 ACTION(attachFlame,"ref item\nbegin Function {item}\n SetFunctionValue (AttachModel item 3 \"FieldLight|FieldLights\\FlareFire.nif\")\nend");
 ACTION(removeFlame,"ref item\nbegin Function {item}\n item.RemoveNifBlock \"FLFuseEffect\"\nend");
 ACTION(showEmitter,"ref item\nbegin Function {item}\n item.Enable\nend");
@@ -261,7 +271,7 @@ end)");
 ACTION(crosshair,"begin Function {}\n SetFunctionValue (GetCrosshairRef)\nend");
 ACTION(contact,"ref item\nbegin Function {item}\n SetFunctionValue (ar_Size (item.GetContactRefs))\nend");
 bool compileActions() {
-    for(auto fn:{&mode,&index,&stock,&kit,&seed,&draw,&stow,&pose,&park,&release,&light,&attachFlame,&removeFlame,&showEmitter,&ray,&remove,&swap,
+    for(auto fn:{&mode,&index,&stock,&kit,&seed,&draw,&stow,&pose,&park,&release,&light,&aimLamp,&attachFlame,&removeFlame,&showEmitter,&ray,&remove,&swap,
                  &retireToken,&slots,&registry,&regSize,&regRead,&regErase,&state,&readState,&battery,&repair,
                  &lampRead,&lampWrite,&sounds,&measure,&crosshair,&contact,&workbench}) {
         fn->compiled=api->compile(fn->source);
