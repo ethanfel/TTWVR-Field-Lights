@@ -1,4 +1,25 @@
 // Compiled exclusively into the isolated runtime test DLL.
+bool testAlternateFlare(Ptr pc,ULONGLONG now){
+    // Exercise the optional bank callback in the game, even with a stock TTWVR install.
+    auto previousBank=bankForm;
+    bankForm=[](int hand,int slot){return hand==1 && slot==6 ? int(prefix|0x809u) : 0;};
+    input::connectBank(bankForm,prefix|0x809u);
+    updateStock();
+    input::Hand sample[2]{};
+    auto& palm=sample[1];
+    palm.tracked=true;palm.pos=world::field<Point>(pc,0x30)+Point{18,22,65};
+    palm.slot=6;
+    int before=int(number(call(stock,form(Flare))));
+    applyHandInput(pc,now-2,sample,false);
+    palm.grip=true;applyHandInput(pc,now-1,sample,false);
+    bool drawn=hands[1].manual && hands[1].originSlot==6 && number(call(stock,form(Flare)))==before-1;
+    palm.grip=false;applyHandInput(pc,now,sample,false);
+    bool stowed=!hands[1].manual && number(call(stock,form(Flare)))==before;
+    bankForm=previousBank;input::connectBank(bankForm,prefix|0x809u);
+    resetHands();updateStock();
+    log("smoke alternate_flare drawn=%d stowed=%d",drawn,stowed);
+    return drawn && stowed;
+}
 void smoke(){
     static int phase=GetPrivateProfileIntA("Testing","Door",0,ini)?30:(GetPrivateProfileIntA("Testing","BeamOnly",0,ini)?11:0);static unsigned ids[2], savedGeneration;static ULONGLONG after;
     auto now=GetTickCount64();
@@ -9,6 +30,16 @@ void smoke(){
     static int warmup; if(warmup++<5){log("smoke warmup=%d",warmup);return;}
     if(phase!=5)log("smoke phase=%d",phase);
     if(phase==0){
+        auto left=input::read(0),right=input::read(1);
+        unsigned age,bits,validity,poses;
+        input::testInputStatus(age,bits,validity,poses);
+        log("smoke controllers left=%d right=%d sample_age=%u buttons=%x pose_flags=%x world_poses=%x",left.tracked,right.tracked,age,bits,validity,poses);
+        if(!left.tracked || !right.tracked){
+            static auto deadline=now+15000;
+            if(now>=deadline){log("smoke FAIL simulated controllers");phase=9;}
+            return;
+        }
+        if(!testAlternateFlare(pc,now)){log("smoke FAIL alternate holster");phase=9;return;}
         auto p=world::field<Point>(pc,0x30)+Point{0,20,65};
         for(unsigned k=0;k<2;++k){
             auto item=drawItem(k,p+Point{15.f*k,0,0});
@@ -142,14 +173,16 @@ void smoke(){
             log("smoke FAIL physical form");phase=9;return;
         }
         if(phase==20){
-            auto host=reinterpret_cast<Ptr>(GetModuleHandleW(L"TTWVR.dll"));
+            auto host=controller::host();
+            if(!host){log("smoke FAIL unknown TTWVR host");phase=9;return;}
+            const bool v119=std::strcmp(host.layout->version,"1.1.9")==0;
             using Supported=bool(__cdecl*)(unsigned);
-            auto accepts=reinterpret_cast<Supported>(host+0x1cb810);
+            auto accepts=reinterpret_cast<Supported>(host.base+(v119?0x1cd0f0:0x1cb810));
             bool magnetic=accepts(world::field<unsigned char>(world::ptr(obj,0x20),4));
             bool old=accepts(world::field<unsigned char>(form(OldPhysicalFlare),4));
             bool mobile=world::mobileBody(root)!=nullptr;
             using Mass=float(__cdecl*)(Ptr);
-            float mass=reinterpret_cast<Mass>(host+0x1cded0)(root);
+            float mass=reinterpret_cast<Mass>(host.base+(v119?0x1cf7b0:0x1cded0))(root);
             log("smoke native_glove eligible=%d legacy=%d mobile=%d mass=%.2f",magnetic,old,mobile,mass);
             if(!magnetic || old || !mobile || !(mass>0.f && mass<=1.f)){log("smoke FAIL native glove eligibility");phase=9;return;}
         }
@@ -201,12 +234,12 @@ void smoke(){
         auto obj=world::lookup(throwID);auto item=existing(throwID);
         auto moved=world::field<world::Pose>(world::root(obj),0x68).pos-releaseOrigin;
         float along=moved.x*(phase==21?1.f:-1.f);
-        auto activate=api->compile("ref obj\nbegin Function {obj}\n obj.Activate player\nend");
+        auto activate=api->compile("ref obj\nbegin Function {obj}\n obj.Activate player 1\nend");
         Value value{};if(activate)api->call(activate,nullptr,nullptr,&value,1,obj);
         log("smoke world_throw ref=%08x pass=%d forward_m=%.2f remaining=%.2f",throwID,phase,along/70.f,item?item->charge:0.);
         if(!activate || along<10.f || !item || !item->on || kind(obj)!=PhysicalFlare ||
            number(call(stock,form(Flare)))!=flareStock || number(call(stock,form(PhysicalFlare)))!=0){
-            log("smoke FAIL world throw");phase=9;return;
+            log("smoke FAIL world throw activation=%d form=%x sealed=%.0f expected=%d physical=%.0f",!!activate,kind(obj),number(call(stock,form(Flare))),flareStock,number(call(stock,form(PhysicalFlare))));phase=9;return;
         }
         if(phase==21){phase=22;return;}
         item->charge=.01;

@@ -1,9 +1,14 @@
-"""Temporarily run this addon's integration test in the existing private Monado lab."""
+"""Run the integration test in the existing private Monado lab.
+
+Set FIELD_LIGHTS_LOCAL to the lab's parent directory for a separate worktree.
+FIELD_LIGHTS_LAB_LAUNCHER selects a launcher with simulated Touch controllers.
+"""
 import os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 project=Path(__file__).resolve().parents[1]
-lab=project.parent/'local/lockpick-lab'
+local=Path(os.environ.get('FIELD_LIGHTS_LOCAL',project.parent/'local'))
+lab=local/'lockpick-lab'
 instance=lab/'instance'
 profile=instance/'profiles/TTW - VR'
 optics=os.environ.get('FIELD_LIGHTS_BEAM_ONLY')=='optics'
@@ -34,15 +39,15 @@ def action(n):
     active=lab/'game/Data/config/TTWVRNR_test.ini'
     if active.is_file() and not active.samefile(control):active.write_text(text)
 def launch():
-    shutil.copytree(project.parent/'local/author-headset/instance/mods/Tale of Two Realities 1.1.8/NVSE',folder/'NVSE')
+    shutil.copytree(local/'author-headset/instance/mods/Tale of Two Realities 1.1.9/NVSE',folder/'NVSE')
     shutil.copytree(project/'build/Data',folder,dirs_exist_ok=True)
     if optics:
-        subprocess.run([project.parent/'local/lockpick-dev/asset-env/bin/python', project/'tests/optics_fixture.py', folder/'meshes/FieldLights'],check=True)
+        subprocess.run([local/'lockpick-dev/asset-env/bin/python', project/'tests/optics_fixture.py', folder/'meshes/FieldLights'],check=True)
     plugins=folder/'NVSE/Plugins'
     # The first Proton DXR pipeline build can take longer than TTWVR's
     # native Windows startup timeout. Extend only the lab copy.
-    host=bytearray((project.parent/'local/ttwvr118/TTWVR-combined.dll').read_bytes())
-    timeout=0x5e03d8
+    host=bytearray((local/'ttwvr119/TTWVR-combined.dll').read_bytes())
+    timeout=0x86ae28
     assert host[timeout:timeout+7]==bytes.fromhex('3d 30 75 00 00 76 0d')
     host[timeout+1:timeout+5]=(120000).to_bytes(4,'little')
     (plugins/'TTWVR.dll').write_bytes(host)
@@ -61,7 +66,7 @@ def launch():
     name='Save 56   Ethan Fel  My Megaton House  10 32 50' if os.environ.get('FIELD_LIGHTS_BEAM_ONLY') not in (None,'exterior','door','spot','optics') else 'Save 16   Ethan Fel  Megaton  03 25 19'
     automation.write_text(f'begin Function {{}}\n Console "load %q{name}%q"\nend\n')
     action(100)
-    subprocess.run([sys.executable, str(lab/'launch.py'),'--allow-other-manager'],check=True)
+    subprocess.run([sys.executable, os.environ.get('FIELD_LIGHTS_LAB_LAUNCHER',str(lab/'launch.py')),'--allow-other-manager'],check=True)
 def output():
     if not glog.exists():return ''
     return glog.read_bytes()[offset:].decode(errors='replace')

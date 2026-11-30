@@ -13,6 +13,9 @@
 #include "Beam.h"
 #include "Grip.h"
 #include "Input.h"
+#ifdef FIELD_LIGHTS_SMOKE
+#include "ControllerInput.h"
+#endif
 
 namespace {
 using world::Ptr;
@@ -23,8 +26,9 @@ struct Info {unsigned version;const char* name;unsigned build;};
 struct Message {const char* sender;unsigned type,length;void* data;};
 struct Messaging {unsigned version;bool(__cdecl*listen)(unsigned,const char*,void(__cdecl*)(Message*));};
 constexpr char ini[]=".\\Data\\NVSE\\Plugins\\TTWVRFieldLights.ini";
-constexpr char hostVersion[]="1.1.8";
-constexpr unsigned releaseNumber=14;
+constexpr char hostVersion[]="1.1.9";
+constexpr unsigned releaseNumber=1;
+constexpr unsigned nvsePluginVersion=1010900+releaseNumber;
 // Keep the older optics fixtures available in the developer smoke build.
 #ifdef FIELD_LIGHTS_SMOKE
 constexpr bool inspectionTorch=true;
@@ -45,6 +49,7 @@ bool debug,freeKit,initialized,ready,inWorld,restorePending;
 ULONGLONG previous,refreshAt,lightAt,saveAt,diagnosticAt;
 Ptr previousCell;
 unsigned locations[2]{};
+input::BankForm bankForm{};
 int binding[2]{-1,-1},counts[2]{};
 template<class... A>void log(const char* fmt,A... args){
     if(auto f=std::fopen("TTWVRFieldLights.log","a")){
@@ -87,6 +92,10 @@ struct Item {
 std::vector<Item> items;
 struct Hand {
     unsigned manual{},native{};
+    int originSlot=-1;
+    int hoveredSlot=-1;
+    unsigned primaryForm{};
+    bool pullingFromHolster{};
     Ptr lastGloveTarget{};
     bool grip{},trigger{},action{},valid{};
     ULONGLONG seen{},drawAt{};
@@ -218,7 +227,7 @@ void resetHands(){
         if(h.manual)if(auto i=existing(h.manual))releaseHand(int(&h-hands),*i,world::lookup(h.manual),-1,GetTickCount64());
         h={};
     }
-    input::consume(0,0);
+    input::clearReservations();input::consume(0,0);
 }
 #ifdef FIELD_LIGHTS_SMOKE
 unsigned restoreGeneration{};
@@ -273,7 +282,7 @@ void updateStock(){
         binding[k]=int(number(call(slots,form(0x808+k),form(Torch+k))))-1;
         counts[k]=int(number(call(stock,form(Torch+k))));
     }
-    input::watchHolsters(binding[0]>=0 || binding[1]>=0);
+    input::watchHolsters(binding[0]>=0 || binding[1]>=0 || (bankForm && (counts[1]>0 || !items.empty())));
     for(auto id:locations)if(auto box=world::lookup(id))call(seed,box,form(Torch),form(Flare),form(Battery),int(inspectionTorch));
 }
 void operate(Item& i,Ptr p,bool service,Ptr actor=nullptr){
@@ -300,7 +309,9 @@ void operate(Item& i,Ptr p,bool service,Ptr actor=nullptr){
 }
 void releaseHand(int which,Item& item,Ptr p,int nearSlot,ULONGLONG now){
     auto& h=hands[which];bool torch=kind(p)==Torch;int k=torch?0:1;
-    if((torch || (binding[k]>=0 && nearSlot==binding[k] && !item.on)) && !item.expired){
+    int returnSlot=h.originSlot>=0?h.originSlot:binding[k];
+    h.originSlot=-1;
+    if((torch || (returnSlot>=0 && nearSlot==returnSlot && !item.on)) && !item.expired){
         storeState(item);
         if(number(call(stow,p,form(Torch+k),int(torch)))){
             if(debug)log("stowed ref=%08x hand=%d",item.ref,which);
@@ -398,6 +409,7 @@ void applyHandInput(Ptr pc,ULONGLONG now,const input::Hand (&samples)[2],bool ed
     grips|=capHands;
     for(int h=0;h<2;++h){
         auto& hand=hands[h];const auto& raw=samples[h];
+        input::reserveSlot(h,-1,false);
         if(!raw.tracked){
             if(now-hand.seen>250){
                 if(auto i=existing(hand.manual);hand.manual && i)releaseHand(h,*i,world::lookup(hand.manual),-1,now);
@@ -423,21 +435,46 @@ void applyHandInput(Ptr pc,ULONGLONG now,const input::Hand (&samples)[2],bool ed
             if(auto i=existing(previousHeld);i && i->on && kind(world::lookup(previousHeld))!=Torch){i->landing=true;i->landingUntil=DWORD(now)+4000;}
         if(debug && hand.native && hand.native!=previousHeld && kind(raw.held)==PhysicalFlare)
             log("flare_native_grab hand=%d ref=%08x",h,hand.native);
+        int choice=bankForm && raw.slot>=0 ? bankForm(h,raw.slot) : -1;
+        // Refresh the real favorite on entering the holster and again on grip:
+        // the player may have reassigned it in PauseBoy since the last stock poll.
+        if(bankForm && (hand.hoveredSlot!=raw.slot || pressed)){
+            hand.hoveredSlot=raw.slot;
+            hand.primaryForm=raw.slot<0?0:world::id(asForm(call(primaryFavorite,raw.slot+1)));
+        }
+        bool atHolster=bankForm && raw.slot>=0 && (choice!=-1 || hand.primaryForm!=0);
+        bool primaryFlare=bankForm ? hand.primaryForm==(prefix|0x809) : raw.slot>=0 && raw.slot==binding[1];
+        if(!raw.grip || editing)hand.pullingFromHolster=false;
+        if(pressed && atHolster && !editing && !hand.manual && !raw.held){
+            hand.pullingFromHolster=true;
+            log("holster_grip hand=%d slot=%d main=%08x bank=%s selected=%08x stock=%d",
+                h,raw.slot+1,hand.primaryForm,choice==-1?"main":"alt",
+                choice==-1?hand.primaryForm:unsigned(choice),counts[1]);
+        }
         if(editing || (capHands&(1u<<h)) || (!hand.manual && raw.pulling))continue;
         int nearSlot=-1;
-        for(int k=0;k<2;++k)if(binding[k]>=0 && raw.slot==binding[k] && counts[k]>0)nearSlot=k;
+        for(int k=inspectionTorch?0:1;k<2;++k) {
+            bool main=k==1 ? primaryFlare : binding[k]>=0 && raw.slot==binding[k];
+            bool selected=choice==-1 ? main : unsigned(choice)==(prefix|(0x808u+k));
+            if(selected && counts[k]>0) nearSlot=k;
+        }
         float nearest=1e9f;
         auto cell=world::ptr(pc,0x40);
         Ptr target=nullptr;
-        if(raw.grip && !hand.manual && !raw.held && nearSlot<0)target=asForm(call(crosshair));
-        auto ground=(!hand.manual && !raw.held)?nearbyFlare(raw.pos,cell,raw.grip,nearSlot>=0,target,samples,nearest):nullptr;
+        // A body-holster pull owns the grip until release, including travel
+        // through the reach-assist radius of a flare lying on the ground.
+        bool worldReach=!atHolster && !hand.pullingFromHolster && !hand.manual && !raw.held;
+        if(worldReach && raw.grip && nearSlot<0)target=asForm(call(crosshair));
+        auto ground=worldReach?nearbyFlare(raw.pos,cell,raw.grip,nearSlot>=0,target,samples,nearest):nullptr;
         if(debug && pressed && nearest<120.f)
             log("flare_reach hand=%d distance_cm=%.1f chosen=%08x aim=%08x holster=%d",h,nearest/0.7f,ground?ground->ref:0,world::id(target),nearSlot);
+        if(bankForm && !ground && !hand.manual && !raw.held && counts[1]>0)
+            input::reserveSlot(h,raw.slot,primaryFlare);
         if(ground){
             grips|=1u<<h;
             if(raw.grip){
                 ground->hand=h;ground->frozen=true;ground->landing=false;
-                hand.manual=ground->ref;hand.drawAt=now;storeState(*ground);
+                hand.originSlot=-1;hand.manual=ground->ref;hand.drawAt=now;storeState(*ground);
                 if(debug)log("flare_regrip ref=%08x hand=%d remaining=%.1f",ground->ref,h,ground->charge);
             }
         }else if(!hand.manual && !raw.held && nearSlot>=0){
@@ -445,7 +482,11 @@ void applyHandInput(Ptr pc,ULONGLONG now,const input::Hand (&samples)[2],bool ed
             if(pressed){
                 auto k=unsigned(nearSlot);
                 auto p=drawItem(k,raw.pos);
-                if(auto i=track(p)){hand.manual=i->ref;hand.drawAt=now;i->frozen=true;storeState(*i);counts[k]--;refreshAt=0;}
+                if(auto i=track(p)){
+                    hand.originSlot=raw.slot;input::reserveSlot(h,-1,false);
+                    hand.manual=i->ref;hand.drawAt=now;i->frozen=true;storeState(*i);counts[k]--;refreshAt=0;
+                    if(debug || bankForm)log("holster_draw hand=%d slot=%d alt=%d world_ref=%08x stock=%d",h,raw.slot+1,choice!=-1,i->ref,counts[k]);
+                }
                 else if(p){call(stow,p,form(Torch+k),0);}
             }
         }
@@ -775,12 +816,13 @@ void tick(){
     if(now>=heartbeat){log("smoke heartbeat cell=%08x play=%.0f",world::id(cell),number(call(mode)));heartbeat=now+1500;}
 #endif
     if(!cell || !number(call(mode))){
-        playerGrip(false);input::consume(0,0);
+        playerGrip(false);input::clearReservations();input::consume(0,0);
         for(int h=0;h<2;++h){
             if(hands[h].looseCap)grip::cap(h,false);
-            hands[h].looseCap=false;hands[h].pulling=0;hands[h].valid=false;
+            hands[h].looseCap=false;hands[h].pulling=0;hands[h].valid=false;hands[h].pullingFromHolster=false;
+            hands[h].hoveredSlot=-1;hands[h].primaryForm=0;
         }
-        previous=0;return;
+        previous=refreshAt=0;return;
     }
     if(restorePending)restore();
     if(cell!=previousCell){if(!world::samePlaySpace(cell,previousCell))resetHands();previousCell=cell;refreshAt=0;lightAt=0;}
@@ -871,7 +913,7 @@ void __cdecl onMessage(Message* m){
         case 0: messageBus->listen(pluginHandle,"JohnnyGuitarNVSE",renderGrip);return;
         case 4: if(ready && inWorld)for(auto& i:items){dropPose(i,world::lookup(i.ref));storeState(i);}return;
         case 1:case 2:case 6:case 7:case 8:case 14:
-            playerGrip(false);input::consume(0,0);inWorld=m->type==14||(m->type==8&&m->data);items.clear();hands[0]={};hands[1]={};
+            playerGrip(false);input::clearReservations();input::consume(0,0);inWorld=m->type==14||(m->type==8&&m->data);items.clear();hands[0]={};hands[1]={};
             previous=refreshAt=saveAt=lightAt=0;previousCell=nullptr;restorePending=true;flareai::reset();return;
         case 20:break;
         default:return;
@@ -883,6 +925,11 @@ void __cdecl onMessage(Message* m){
         int mod=int(number(call(index)));
         if(mod<1 || mod>=255){log("inactive missing ESP");return;}
         prefix=unsigned(mod)<<24;
+        if(auto addon=GetModuleHandleW(L"TTWVRAdvancedHolsters.dll")) {
+            bankForm=reinterpret_cast<input::BankForm>(reinterpret_cast<uintptr_t>(GetProcAddress(addon,"AdvancedHolsterFormV1")));
+            input::connectBank(bankForm,prefix|0x809);
+            log("advanced_holsters_bridge revision=2 connected=%d",bankForm!=nullptr);
+        }
         for(unsigned id:{Torch,Flare,Battery,PhysicalFlare,Spent,0x808u,0x809u,0x820u,0x821u,0x822u,0x823u,0x840u})
             if(!form(id)){log("inactive missing form=%03x",id);return;}
         chargeSeconds=60.f*limit("BatteryMinutes",90,10080);wearSeconds=3600.f*limit("WearHours",8,500);burnSeconds=60.f*limit("FlareMinutes",3,1440);
@@ -905,9 +952,10 @@ void __cdecl onMessage(Message* m){
     }
 }
 }
+extern "C" __declspec(dllexport) bool FieldLightsAdvancedSlotsV1(){return true;}
 extern "C" __declspec(dllexport) bool NVSEPlugin_Query(const NVSE* n,Info* info){
     if(!n||!info)return false;
-    *info={1,"TTWVR Field Lights",releaseNumber};return !n->isEditor && n->runtime==0x040020d0 && n->version>=6;
+    *info={1,"TTWVR Field Lights",nvsePluginVersion};return !n->isEditor && n->runtime==0x040020d0 && n->version>=6;
 }
 extern "C" __declspec(dllexport) bool NVSEPlugin_Load(const NVSE* n){
     game::api=static_cast<Scripts*>(n->query(6));

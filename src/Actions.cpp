@@ -45,6 +45,7 @@ begin Function {token}
   player.RemoveItem token count 1
  endif
 end)");
+ACTION(primaryFavorite,"int slot\nbegin Function {slot}\n SetFunctionValue (GetHotkeyItem slot)\nend");
 ACTION(slots,R"(ref token
 ref item
 int slot
@@ -262,7 +263,7 @@ ACTION(crosshair,"begin Function {}\n SetFunctionValue (GetCrosshairRef)\nend");
 ACTION(contact,"ref item\nbegin Function {item}\n SetFunctionValue (ar_Size (item.GetContactRefs))\nend");
 bool compileActions() {
     for(auto fn:{&mode,&index,&stock,&kit,&seed,&draw,&stow,&pose,&park,&release,&light,&attachFlame,&removeFlame,&showEmitter,&ray,&remove,&swap,
-                 &retireToken,&slots,&registry,&regSize,&regRead,&regErase,&state,&readState,&battery,&repair,
+                 &retireToken,&slots,&primaryFavorite,&registry,&regSize,&regRead,&regErase,&state,&readState,&battery,&repair,
                  &lampRead,&lampWrite,&sounds,&measure,&crosshair,&contact,&workbench}) {
         fn->compiled=api->compile(fn->source);
         if(!fn->compiled) {

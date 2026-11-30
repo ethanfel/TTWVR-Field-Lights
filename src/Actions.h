@@ -6,7 +6,7 @@ extern Scripts* api;
 struct Action { const char *name,*source; void* compiled{}; };
 bool compileActions();
 extern Action mode, index, stock, kit, seed, draw, stow, pose, park, release, light, showEmitter, ray, remove,
-    attachFlame, removeFlame, swap, retireToken, slots, registry, regSize, regRead, regErase, state, readState, battery, repair,
+    attachFlame, removeFlame, swap, retireToken, slots, primaryFavorite, registry, regSize, regRead, regErase, state, readState, battery, repair,
     lampRead, lampWrite, sounds, measure, crosshair, contact, workbench;
 template<class... Args> Value call(Action& fn, Args... args) {
     Value result{};
